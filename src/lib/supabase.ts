@@ -42,7 +42,7 @@ export function normalizePhone(raw: string): string {
 
 export function phoneToSyntheticEmail(phone: string): string {
   const clean = normalizePhone(phone);
-  return `${clean}@attendance.local`;
+  return `${clean}@dspconstruction.com`;
 }
 
 /**

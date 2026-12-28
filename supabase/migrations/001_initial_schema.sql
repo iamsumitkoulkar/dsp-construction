@@ -156,8 +156,8 @@ BEGIN
     SELECT id INTO v_labor_id FROM public.labors WHERE id = v_meta_labor_id::uuid;
   END IF;
 
-  -- Fallback: derive 10-digit phone from synthetic email (<phone>@attendance.local)
-  IF v_labor_id IS NULL AND v_email LIKE '%@attendance.local' THEN
+  -- Fallback: derive 10-digit phone from synthetic email (<phone>@dspconstruction.com)
+  IF v_labor_id IS NULL AND v_email LIKE '%@dspconstruction.com' THEN
     v_phone := split_part(v_email, '@', 1);
     SELECT id INTO v_labor_id
     FROM public.labors
@@ -197,7 +197,7 @@ SELECT
     ELSE 'worker'
   END,
   CASE
-    WHEN lower(coalesce(u.email, '')) LIKE '%@attendance.local' THEN (
+    WHEN lower(coalesce(u.email, '')) LIKE '%@dspconstruction.com' THEN (
       SELECT l.id FROM public.labors l
       WHERE regexp_replace(coalesce(l.phone, ''), '\D', '', 'g') =
             regexp_replace(split_part(lower(u.email), '@', 1), '\D', '', 'g')

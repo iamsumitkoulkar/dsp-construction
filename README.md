@@ -8,7 +8,7 @@ A mobile-first, responsive Construction Labour Attendance & Staff Register Web A
 - **Bilingual UI**: Instant English / Marathi (`मराठी`) language toggle across the app.
 - **Role-Based Access Control (Owner & Worker)** enforced by Supabase RLS:
   - **Authorized Owners** (`potdaryogeshm@gmail.com` and `sumitkoulkar214@gmail.com`): automatically granted `role = 'owner'` via a database trigger on `auth.users`. Supports Google Sign-In and Email + Password.
-  - **Workers**: log in with **10-digit Phone Number + 4-digit PIN** (internally mapped to `<phone>@attendance.local`).
+  - **Workers**: log in with **10-digit Phone Number + 4-digit PIN** (internally mapped to `<phone>@dspconstruction.com`).
 - **Owner Portal (`Labors`, `Cashbook`, `Settings`)**:
   - Pending Approvals banner with `Approve All`, `Approve`, or `Change` (e.g., to `½`, `OT`, `P+½`, `P+P`, `A`).
   - Add/Edit/Delete workers, monthly/daily wage config, OT rate, and Worker PIN login management.

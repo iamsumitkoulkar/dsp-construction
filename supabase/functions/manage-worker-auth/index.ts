@@ -82,7 +82,7 @@ Deno.serve(async (req) => {
       );
     }
 
-    const email = `${phone}@attendance.local`;
+    const email = `${phone}@dspconstruction.com`;
     const password = pinToPassword(pin);
 
     // Check if an auth user already exists for this labor_id via profiles
