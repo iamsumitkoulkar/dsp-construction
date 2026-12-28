@@ -26,6 +26,116 @@ export function formatDateISO(year: number, monthIndex: number, day: number): st
   return `${year}-${pad2(monthIndex + 1)}-${pad2(day)}`;
 }
 
+export function toISODate(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+export function addDaysISO(dateStr: string, days: number): string {
+  const d = parseISODate(dateStr);
+  d.setDate(d.getDate() + days);
+  return toISODate(d);
+}
+
+/**
+ * Returns the Monday (YYYY-MM-DD) of the week containing the given date.
+ * Weeks always run Monday (day 1) through Sunday (day 7).
+ */
+export function getWeekStartMonday(dateOrISO: Date | string = new Date()): string {
+  const d = typeof dateOrISO === 'string' ? parseISODate(dateOrISO) : new Date(dateOrISO);
+  const jsDay = d.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+  const diffToMonday = jsDay === 0 ? -6 : 1 - jsDay;
+  d.setDate(d.getDate() + diffToMonday);
+  return toISODate(d);
+}
+
+export function getWeekEndSunday(weekStartISO: string): string {
+  return addDaysISO(weekStartISO, 6);
+}
+
+export function getWeekDates(weekStartISO: string): string[] {
+  return Array.from({ length: 7 }, (_, i) => addDaysISO(weekStartISO, i));
+}
+
+export function formatWeekRangeLabel(
+  weekStartISO: string,
+  lang: 'en' | 'mr' = 'en',
+  options?: { includeYear?: boolean; padDay?: boolean }
+): string {
+  const monthsEn = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const monthsMr = ['जाने', 'फेब्रु', 'मार्च', 'एप्रि', 'मे', 'जून', 'जुलै', 'ऑग', 'सप्टें', 'ऑक्टो', 'नोव्हें', 'डिसें'];
+  const months = lang === 'mr' ? monthsMr : monthsEn;
+
+  const start = parseISODate(weekStartISO);
+  const end = parseISODate(getWeekEndSunday(weekStartISO));
+  const fmtDay = (n: number) => (options?.padDay ? pad2(n) : String(n));
+
+  if (options?.includeYear) {
+    return `${fmtDay(start.getDate())} ${months[start.getMonth()]} ${start.getFullYear()} - ${fmtDay(
+      end.getDate()
+    )} ${months[end.getMonth()]} ${end.getFullYear()}`;
+  }
+
+  return `${fmtDay(start.getDate())} ${months[start.getMonth()]} - ${fmtDay(
+    end.getDate()
+  )} ${months[end.getMonth()]}`;
+}
+
+export function computeRangeSummary(
+  labor: Pick<Labor, 'salary_type' | 'salary_amount' | 'ot_rate'>,
+  records: AttendanceRecord[],
+  advances: AdvanceRecord[]
+): MonthlySummary {
+  let presentDays = 0;
+  let absentDays = 0;
+  let otHours = 0;
+  let weekOffDays = 0;
+  let paidLeaveDays = 0;
+  let monthlyBasicRaw = 0;
+
+  for (const rec of records) {
+    const w = statusDayWeight(rec.status);
+    presentDays += w;
+    if (rec.status === 'A') absentDays += 1;
+    if (rec.status === 'Off') weekOffDays += 1;
+    if (rec.status === 'PL') {
+      weekOffDays += 1;
+      paidLeaveDays += 1;
+    }
+    otHours += Number(rec.ot_hours || 0);
+
+    if (labor.salary_type === 'monthly') {
+      const d = parseISODate(rec.date);
+      const daysInThatMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      const perDay = daysInThatMonth > 0 ? Number(labor.salary_amount || 0) / daysInThatMonth : 0;
+      const paidUnit = rec.status === 'PL' || rec.status === 'Off' ? 1 : w;
+      monthlyBasicRaw += paidUnit * perDay;
+    }
+  }
+
+  const basicEarnings =
+    labor.salary_type === 'monthly'
+      ? Math.round(monthlyBasicRaw)
+      : Math.round((presentDays + paidLeaveDays) * Number(labor.salary_amount || 0));
+
+  const overtimeEarnings = Math.round(otHours * Number(labor.ot_rate || 0));
+  const totalEarnings = basicEarnings + overtimeEarnings;
+  const totalAdvance = advances.reduce((sum, a) => sum + Number(a.amount || 0), 0);
+  const netPayment = totalEarnings - totalAdvance;
+
+  return {
+    presentDays: Number(presentDays.toFixed(2)),
+    absentDays,
+    otHours: Number(otHours.toFixed(2)),
+    weekOffDays,
+    paidLeaveDays,
+    basicEarnings,
+    overtimeEarnings,
+    totalEarnings,
+    totalAdvance,
+    netPayment,
+  };
+}
+
 export function parseISODate(dateStr: string): Date {
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(y, (m || 1) - 1, d || 1);

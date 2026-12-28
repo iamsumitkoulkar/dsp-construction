@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Share2,
@@ -13,24 +13,32 @@ import {
 } from 'lucide-react';
 import type { AdvanceRecord, AttendanceRecord, Labor } from '../types';
 import { useSettings } from '../contexts/SettingsContext';
+import { supabase } from '../lib/supabase';
 import {
   computeMonthlySummary,
+  computeRangeSummary,
   formatCurrency,
   formatDayCount,
   formatDisplayDate,
+  formatWeekRangeLabel,
+  getMonthDateRange,
+  getWeekDates,
+  getWeekEndSunday,
+  getWeekStartMonday,
+  parseISODate,
 } from '../lib/calculations';
-import { getMonthName } from '../lib/i18n';
+import { getMonthName, getShortWeekday } from '../lib/i18n';
 import { buildWhatsAppReportUrl, shareOrDownloadPdf } from '../lib/pdf';
 import { DspLogo } from './DspLogo';
 import { MonthSwitcher } from './MonthSwitcher';
+import { WeekSwitcher } from './WeekSwitcher';
 
 interface ReportScreenProps {
   labor: Labor;
   year: number;
   monthIndex: number;
   onMonthChange: (year: number, monthIndex: number) => void;
-  attendance: AttendanceRecord[];
-  advances: AdvanceRecord[];
+  initialWeekStart?: string;
   onBack?: () => void;
   onToast?: (type: 'success' | 'error', text: string) => void;
 }
@@ -40,17 +48,76 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
   year,
   monthIndex,
   onMonthChange,
-  attendance,
-  advances,
+  initialWeekStart,
   onBack,
   onToast,
 }) => {
   const { settings, t } = useSettings();
+  const [mode, setMode] = useState<'weekly' | 'monthly'>('weekly');
+  const [weekStart, setWeekStart] = useState<string>(
+    () => initialWeekStart || getWeekStartMonday(new Date())
+  );
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [advances, setAdvances] = useState<AdvanceRecord[]>([]);
+  const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
 
+  // Fetch exact date range (handles cross-month weeks cleanly, e.g. 28 Dec - 3 Jan)
+  useEffect(() => {
+    let active = true;
+    const fetchRange = async () => {
+      setLoading(true);
+      try {
+        const range =
+          mode === 'weekly'
+            ? { start: weekStart, end: getWeekEndSunday(weekStart) }
+            : getMonthDateRange(year, monthIndex);
+
+        const [attRes, advRes] = await Promise.all([
+          supabase
+            .from('attendance')
+            .select('*')
+            .eq('labor_id', labor.id)
+            .gte('date', range.start)
+            .lte('date', range.end)
+            .order('date', { ascending: true }),
+          supabase
+            .from('advances')
+            .select('*')
+            .eq('labor_id', labor.id)
+            .gte('date', range.start)
+            .lte('date', range.end)
+            .order('date', { ascending: true }),
+        ]);
+
+        if (!active) return;
+        if (attRes.error) {
+          onToast?.('error', attRes.error.message);
+        } else {
+          setAttendance((attRes.data || []) as AttendanceRecord[]);
+        }
+        if (advRes.error) {
+          onToast?.('error', advRes.error.message);
+        } else {
+          setAdvances((advRes.data || []) as AdvanceRecord[]);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    void fetchRange();
+    return () => {
+      active = false;
+    };
+  }, [labor.id, mode, weekStart, year, monthIndex, onToast]);
+
   const summary = useMemo(
-    () => computeMonthlySummary(labor, attendance, advances, year, monthIndex),
-    [labor, attendance, advances, year, monthIndex]
+    () =>
+      mode === 'weekly'
+        ? computeRangeSummary(labor, attendance, advances)
+        : computeMonthlySummary(labor, attendance, advances, year, monthIndex),
+    [mode, labor, attendance, advances, year, monthIndex]
   );
 
   const detailRows = useMemo(() => {
@@ -60,15 +127,23 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
     for (const a of advances) {
       advByDate.set(a.date, (advByDate.get(a.date) || 0) + Number(a.amount || 0));
     }
-    const allDates = Array.from(new Set([...attByDate.keys(), ...advByDate.keys()])).sort();
+    const allDates =
+      mode === 'weekly'
+        ? getWeekDates(weekStart)
+        : Array.from(new Set([...attByDate.keys(), ...advByDate.keys()])).sort();
+
     return allDates.map((date) => ({
       date,
       rec: attByDate.get(date) || null,
       advance: advByDate.get(date) || 0,
     }));
-  }, [attendance, advances]);
+  }, [mode, weekStart, attendance, advances]);
 
-  const monthLabel = `${getMonthName(monthIndex, settings.language)} ${year}`;
+  const periodLabel =
+    mode === 'weekly'
+      ? formatWeekRangeLabel(weekStart, settings.language, { includeYear: true, padDay: true })
+      : `${getMonthName(monthIndex, settings.language)} ${year}`;
+
   const businessName = settings.businessName || t.appName;
 
   const handleGeneratePdf = async () => {
@@ -77,8 +152,10 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
       const result = await shareOrDownloadPdf({
         businessName,
         labor,
+        mode,
         year,
         monthIndex,
+        weekStart,
         summary,
         attendance,
         advances,
@@ -96,8 +173,10 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
   const whatsappUrl = buildWhatsAppReportUrl({
     businessName,
     labor,
+    mode,
     year,
     monthIndex,
+    weekStart,
     summary,
     currency: settings.currency,
   });
@@ -142,7 +221,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
             <button
               type="button"
               onClick={handleGeneratePdf}
-              disabled={generating}
+              disabled={generating || loading}
               className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-white/15 transition disabled:opacity-50"
               title={t.generateSharePdf}
               aria-label={t.generateSharePdf}
@@ -154,8 +233,39 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
       </header>
 
       <main className="mx-auto max-w-2xl px-4 pt-4 space-y-3.5 print-area">
+        {/* Weekly | Monthly Toggle */}
+        <div className="grid grid-cols-2 gap-1 rounded-xl bg-white p-1 shadow-card border border-gray-100 no-print">
+          <button
+            type="button"
+            onClick={() => setMode('weekly')}
+            className={`rounded-lg py-2 text-xs font-extrabold transition ${
+              mode === 'weekly'
+                ? 'bg-brand text-white shadow-sm'
+                : 'text-slate-600 hover:bg-gray-50'
+            }`}
+          >
+            {t.weekly} ({t.monToSun})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('monthly')}
+            className={`rounded-lg py-2 text-xs font-extrabold transition ${
+              mode === 'monthly'
+                ? 'bg-brand text-white shadow-sm'
+                : 'text-slate-600 hover:bg-gray-50'
+            }`}
+          >
+            {t.monthlyTab}
+          </button>
+        </div>
+
+        {/* Period Switcher */}
         <div className="no-print">
-          <MonthSwitcher year={year} monthIndex={monthIndex} onChange={onMonthChange} />
+          {mode === 'weekly' ? (
+            <WeekSwitcher weekStart={weekStart} onChange={setWeekStart} />
+          ) : (
+            <MonthSwitcher year={year} monthIndex={monthIndex} onChange={onMonthChange} />
+          )}
         </div>
 
         {/* DSP Construction - Labor Report Card */}
@@ -164,9 +274,11 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
             <DspLogo size={42} className="rounded-xl shrink-0" />
             <div className="min-w-0">
               <h2 className="text-base font-extrabold text-brand leading-tight">
-                {businessName} - {t.laborReport}
+                {businessName} - {mode === 'weekly' ? t.weeklyReport : t.laborReport}
               </h2>
-              <p className="text-xs font-medium text-slate-500">{monthLabel}</p>
+              <p className="text-xs font-semibold text-slate-600 mt-0.5">
+                {mode === 'weekly' ? `${t.weeklyReport}: ${periodLabel}` : periodLabel}
+              </p>
             </div>
           </div>
 
@@ -197,141 +309,167 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
           </div>
         </section>
 
-        {/* Attendance Summary Row */}
-        <section>
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2 px-1">
-            {t.attendanceSummary}
-          </h3>
-          <div className="grid grid-cols-4 gap-2">
-            <div className="rounded-xl bg-white p-2.5 text-center shadow-card border border-gray-100">
-              <CheckCircle2 className="mx-auto mb-1 h-4 w-4 text-present" />
-              <p className="text-base font-extrabold text-present">
-                {formatDayCount(summary.presentDays)}
-              </p>
-              <p className="text-[10px] font-semibold text-slate-500 truncate">{t.present}</p>
-            </div>
-            <div className="rounded-xl bg-white p-2.5 text-center shadow-card border border-gray-100">
-              <XCircle className="mx-auto mb-1 h-4 w-4 text-absent" />
-              <p className="text-base font-extrabold text-absent">{summary.absentDays}</p>
-              <p className="text-[10px] font-semibold text-slate-500 truncate">{t.absent}</p>
-            </div>
-            <div className="rounded-xl bg-white p-2.5 text-center shadow-card border border-gray-100">
-              <Clock className="mx-auto mb-1 h-4 w-4 text-overtime" />
-              <p className="text-base font-extrabold text-overtime">
-                {formatDayCount(summary.otHours)}h
-              </p>
-              <p className="text-[10px] font-semibold text-slate-500 truncate">{t.overtime}</p>
-            </div>
-            <div className="rounded-xl bg-white p-2.5 text-center shadow-card border border-gray-100">
-              <CalendarOff className="mx-auto mb-1 h-4 w-4 text-weekoff" />
-              <p className="text-base font-extrabold text-weekoff">{summary.weekOffDays}</p>
-              <p className="text-[10px] font-semibold text-slate-500 truncate">{t.weekOff}</p>
-            </div>
+        {loading ? (
+          <div className="flex items-center justify-center py-10">
+            <Loader2 className="h-6 w-6 animate-spin text-brand" />
           </div>
-        </section>
+        ) : (
+          <>
+            {/* Attendance Summary Row */}
+            <section>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2 px-1">
+                {t.attendanceSummary}
+              </h3>
+              <div className="grid grid-cols-4 gap-2">
+                <div className="rounded-xl bg-white p-2.5 text-center shadow-card border border-gray-100">
+                  <CheckCircle2 className="mx-auto mb-1 h-4 w-4 text-present" />
+                  <p className="text-base font-extrabold text-present">
+                    {formatDayCount(summary.presentDays)}
+                  </p>
+                  <p className="text-[10px] font-semibold text-slate-500 truncate">{t.present}</p>
+                </div>
+                <div className="rounded-xl bg-white p-2.5 text-center shadow-card border border-gray-100">
+                  <XCircle className="mx-auto mb-1 h-4 w-4 text-absent" />
+                  <p className="text-base font-extrabold text-absent">{summary.absentDays}</p>
+                  <p className="text-[10px] font-semibold text-slate-500 truncate">{t.absent}</p>
+                </div>
+                <div className="rounded-xl bg-white p-2.5 text-center shadow-card border border-gray-100">
+                  <Clock className="mx-auto mb-1 h-4 w-4 text-overtime" />
+                  <p className="text-base font-extrabold text-overtime">
+                    {formatDayCount(summary.otHours)}h
+                  </p>
+                  <p className="text-[10px] font-semibold text-slate-500 truncate">{t.overtime}</p>
+                </div>
+                <div className="rounded-xl bg-white p-2.5 text-center shadow-card border border-gray-100">
+                  <CalendarOff className="mx-auto mb-1 h-4 w-4 text-weekoff" />
+                  <p className="text-base font-extrabold text-weekoff">{summary.weekOffDays}</p>
+                  <p className="text-[10px] font-semibold text-slate-500 truncate">{t.weekOff}</p>
+                </div>
+              </div>
+            </section>
 
-        {/* Payment Summary Card */}
-        <section className="rounded-2xl bg-white overflow-hidden shadow-card border border-gray-100">
-          <div className="bg-gray-50 px-4 py-2.5 border-b border-gray-100">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-              {t.paymentSummary}
-            </h3>
-          </div>
-          <div className="divide-y divide-gray-100 text-sm">
-            <div className="flex items-center justify-between px-4 py-3">
-              <span className="text-slate-600">{t.basicEarnings}</span>
-              <span className="font-semibold text-slate-900 tabular-nums">
-                {formatCurrency(summary.basicEarnings, settings.currency)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between px-4 py-3">
-              <span className="text-slate-600">{t.overtimeEarnings}</span>
-              <span className="font-semibold text-slate-900 tabular-nums">
-                {formatCurrency(summary.overtimeEarnings, settings.currency)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between px-4 py-3 bg-gray-50/60">
-              <span className="font-bold text-slate-900">{t.totalEarnings}</span>
-              <span className="font-extrabold text-slate-900 tabular-nums">
-                {formatCurrency(summary.totalEarnings, settings.currency)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between px-4 py-3">
-              <span className="font-medium text-absent">{t.advancePayments}</span>
-              <span className="font-bold text-absent tabular-nums">
-                - {formatCurrency(summary.totalAdvance, settings.currency)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between px-4 py-3.5 bg-blue-50">
-              <span className="text-base font-extrabold text-brand">{t.netPayment}</span>
-              <span className="text-lg font-extrabold text-brand tabular-nums">
-                {formatCurrency(summary.netPayment, settings.currency)}
-              </span>
-            </div>
-          </div>
-        </section>
+            {/* Payment Summary Card */}
+            <section className="rounded-2xl bg-white overflow-hidden shadow-card border border-gray-100">
+              <div className="bg-gray-50 px-4 py-2.5 border-b border-gray-100">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                  {t.paymentSummary}
+                </h3>
+              </div>
+              <div className="divide-y divide-gray-100 text-sm">
+                <div className="flex items-center justify-between px-4 py-3">
+                  <span className="text-slate-600">{t.basicEarnings}</span>
+                  <span className="font-semibold text-slate-900 tabular-nums">
+                    {formatCurrency(summary.basicEarnings, settings.currency)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between px-4 py-3">
+                  <span className="text-slate-600">{t.overtimeEarnings}</span>
+                  <span className="font-semibold text-slate-900 tabular-nums">
+                    {formatCurrency(summary.overtimeEarnings, settings.currency)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between px-4 py-3 bg-gray-50/60">
+                  <span className="font-bold text-slate-900">{t.totalEarnings}</span>
+                  <span className="font-extrabold text-slate-900 tabular-nums">
+                    {formatCurrency(summary.totalEarnings, settings.currency)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between px-4 py-3">
+                  <span className="font-medium text-absent">{t.advancePayments}</span>
+                  <span className="font-bold text-absent tabular-nums">
+                    - {formatCurrency(summary.totalAdvance, settings.currency)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between px-4 py-3.5 bg-blue-50">
+                  <span className="text-base font-extrabold text-brand">{t.netPayment}</span>
+                  <span className="text-lg font-extrabold text-brand tabular-nums">
+                    {formatCurrency(summary.netPayment, settings.currency)}
+                  </span>
+                </div>
+              </div>
+            </section>
 
-        {/* Attendance Details Table */}
-        <section className="rounded-2xl bg-white overflow-hidden shadow-card border border-gray-100">
-          <div className="bg-gray-50 px-4 py-2.5 border-b border-gray-100">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-              {t.attendanceDetails}
-            </h3>
-          </div>
-          {detailRows.length === 0 ? (
-            <p className="px-4 py-8 text-center text-xs text-slate-500">
-              {t.noAttendanceInMonth}
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-gray-100 bg-gray-50/50 text-[11px] font-bold uppercase text-slate-500">
-                  <tr>
-                    <th className="px-4 py-2.5">{t.date}</th>
-                    <th className="px-2 py-2.5 text-center">{t.status}</th>
-                    <th className="px-2 py-2.5 text-center">{t.otHrs}</th>
-                    <th className="px-4 py-2.5 text-right">{t.advance}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {detailRows.map(({ date, rec, advance }) => (
-                    <tr key={date}>
-                      <td className="px-4 py-2.5 font-medium text-slate-800 whitespace-nowrap">
-                        {formatDisplayDate(date, settings.language)}
-                      </td>
-                      <td className="px-2 py-2.5 text-center">
-                        {rec ? (
-                          <span
-                            className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-extrabold ${statusBadgeClass(
-                              rec.status
-                            )}`}
-                          >
-                            {rec.status}
-                            {rec.approval_status === 'pending' ? '*' : ''}
-                          </span>
-                        ) : (
-                          <span className="text-slate-300">-</span>
-                        )}
-                      </td>
-                      <td className="px-2 py-2.5 text-center font-semibold text-overtime tabular-nums">
-                        {rec && Number(rec.ot_hours) > 0
-                          ? `${formatDayCount(Number(rec.ot_hours))}h`
-                          : '-'}
-                      </td>
-                      <td
-                        className={`px-4 py-2.5 text-right font-bold tabular-nums ${
-                          advance > 0 ? 'text-absent' : 'text-slate-400'
-                        }`}
-                      >
-                        {advance > 0 ? formatCurrency(advance, settings.currency) : `${settings.currency}0`}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+            {/* Attendance Details Table */}
+            <section className="rounded-2xl bg-white overflow-hidden shadow-card border border-gray-100">
+              <div className="flex items-center justify-between bg-gray-50 px-4 py-2.5 border-b border-gray-100">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                  {t.attendanceDetails}
+                </h3>
+                {mode === 'weekly' && (
+                  <span className="text-[11px] font-semibold text-slate-400">{t.monToSun}</span>
+                )}
+              </div>
+              {detailRows.length === 0 ? (
+                <p className="px-4 py-8 text-center text-xs text-slate-500">
+                  {t.noAttendanceInMonth}
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-gray-100 bg-gray-50/50 text-[11px] font-bold uppercase text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2.5">{t.date}</th>
+                        <th className="px-2 py-2.5 text-center">{t.status}</th>
+                        <th className="px-2 py-2.5 text-center">{t.otHrs}</th>
+                        <th className="px-4 py-2.5 text-right">{t.advance}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {detailRows.map(({ date, rec, advance }) => {
+                        const weekdayIdx = parseISODate(date).getDay();
+                        const isSunday = weekdayIdx === 0;
+                        return (
+                          <tr key={date} className={isSunday && mode === 'weekly' ? 'bg-slate-50/70' : ''}>
+                            <td className="px-4 py-2.5 font-medium text-slate-800 whitespace-nowrap">
+                              {formatDisplayDate(date, settings.language)}
+                              {mode === 'weekly' && (
+                                <span
+                                  className={`ml-1.5 text-[11px] font-semibold ${
+                                    isSunday ? 'text-red-500' : 'text-slate-400'
+                                  }`}
+                                >
+                                  ({getShortWeekday(weekdayIdx, settings.language)})
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-2 py-2.5 text-center">
+                              {rec ? (
+                                <span
+                                  className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-extrabold ${statusBadgeClass(
+                                    rec.status
+                                  )}`}
+                                >
+                                  {rec.status}
+                                  {rec.approval_status === 'pending' ? '*' : ''}
+                                </span>
+                              ) : (
+                                <span className="text-slate-300">-</span>
+                              )}
+                            </td>
+                            <td className="px-2 py-2.5 text-center font-semibold text-overtime tabular-nums">
+                              {rec && Number(rec.ot_hours) > 0
+                                ? `${formatDayCount(Number(rec.ot_hours))}h`
+                                : '-'}
+                            </td>
+                            <td
+                              className={`px-4 py-2.5 text-right font-bold tabular-nums ${
+                                advance > 0 ? 'text-absent' : 'text-slate-400'
+                              }`}
+                            >
+                              {advance > 0
+                                ? formatCurrency(advance, settings.currency)
+                                : `${settings.currency}0`}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </>
+        )}
 
         {/* Secondary Share Options (WhatsApp & Print) */}
         <div className="grid grid-cols-2 gap-2.5 no-print">
@@ -360,7 +498,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
         <div className="mx-auto max-w-2xl">
           <button
             type="button"
-            disabled={generating}
+            disabled={generating || loading}
             onClick={handleGeneratePdf}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand py-3.5 text-sm font-extrabold text-white shadow-fab hover:bg-brand-dark active:scale-[0.99] disabled:opacity-60 transition"
           >

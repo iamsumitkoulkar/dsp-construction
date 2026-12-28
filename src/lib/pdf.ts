@@ -1,8 +1,8 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { AdvanceRecord, AttendanceRecord, Labor, MonthlySummary } from '../types';
-import { formatDayCount } from './calculations';
-import { getMonthName } from './i18n';
+import { formatDayCount, formatWeekRangeLabel, getWeekDates, parseISODate } from './calculations';
+import { getMonthName, getShortWeekday } from './i18n';
 
 function moneyAscii(amount: number): string {
   const rounded = Math.round(amount * 100) / 100;
@@ -12,20 +12,31 @@ function moneyAscii(amount: number): string {
   })}`;
 }
 
-export function buildReportPdfBlob(params: {
+export interface ReportPdfParams {
   businessName: string;
   labor: Labor;
+  mode: 'weekly' | 'monthly';
   year: number;
   monthIndex: number;
+  weekStart: string; // Monday YYYY-MM-DD
   summary: MonthlySummary;
   attendance: AttendanceRecord[];
   advances: AdvanceRecord[];
-}): { blob: Blob; filename: string } {
-  const { businessName, labor, year, monthIndex, summary, attendance, advances } = params;
+}
+
+export function buildReportPdfBlob(params: ReportPdfParams): { blob: Blob; filename: string } {
+  const { businessName, labor, mode, year, monthIndex, weekStart, summary, attendance, advances } = params;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 36;
-  const monthLabel = `${getMonthName(monthIndex, 'en')} ${year}`;
+
+  const isWeekly = mode === 'weekly';
+  const periodLabel = isWeekly
+    ? formatWeekRangeLabel(weekStart, 'en', { includeYear: true, padDay: true })
+    : `${getMonthName(monthIndex, 'en')} ${year}`;
+  const headerSubtitle = isWeekly
+    ? `Weekly Report: ${periodLabel}`
+    : `Monthly Attendance & Wage Statement  |  ${periodLabel}`;
 
   // Header Banner
   doc.setFillColor(29, 78, 216); // #1D4ED8
@@ -36,7 +47,7 @@ export function buildReportPdfBlob(params: {
   doc.text(`${businessName} - Labor Report`, margin, 36);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10.5);
-  doc.text(`Attendance & Wage Statement  |  ${monthLabel}`, margin, 56);
+  doc.text(headerSubtitle, margin, 56);
 
   // Worker Details Card
   const cardTop = 94;
@@ -53,7 +64,11 @@ export function buildReportPdfBlob(params: {
   doc.setFontSize(10);
   doc.setTextColor(71, 85, 105);
   doc.text(`Phone: ${labor.phone || 'N/A'}`, margin + 16, cardTop + 46);
-  doc.text(`Month / Year: ${monthLabel}`, margin + 16, cardTop + 62);
+  doc.text(
+    isWeekly ? `Week Range: ${periodLabel}` : `Month / Year: ${periodLabel}`,
+    margin + 16,
+    cardTop + 62
+  );
 
   const rightCol = pageW / 2 + 20;
   doc.text(
@@ -133,7 +148,9 @@ export function buildReportPdfBlob(params: {
   for (const r of attendance) {
     attByDate.set(r.date, r);
   }
-  const allDates = Array.from(new Set([...attByDate.keys(), ...advByDate.keys()])).sort();
+  const allDates = isWeekly
+    ? getWeekDates(weekStart)
+    : Array.from(new Set([...attByDate.keys(), ...advByDate.keys()])).sort();
 
   const detailRows = allDates.map((d) => {
     const rec = attByDate.get(d);
@@ -146,8 +163,11 @@ export function buildReportPdfBlob(params: {
           : rec.status
       : '-';
     const approvalSuffix = rec?.approval_status === 'pending' ? ' (Pending)' : '';
+    const dateLabel = isWeekly
+      ? `${d} (${getShortWeekday(parseISODate(d).getDay(), 'en')})`
+      : d;
     return [
-      d,
+      dateLabel,
       `${statusLabel}${approvalSuffix}`,
       rec && Number(rec.ot_hours) > 0 ? `${formatDayCount(Number(rec.ot_hours))}h` : '-',
       adv > 0 ? moneyAscii(adv) : 'Rs. 0',
@@ -165,10 +185,10 @@ export function buildReportPdfBlob(params: {
     headStyles: { fillColor: [30, 64, 175], textColor: 255, fontSize: 9.5 },
     bodyStyles: { fontSize: 9, textColor: [30, 41, 59] },
     columnStyles: {
-      0: { cellWidth: 82 },
-      1: { cellWidth: 86 },
-      2: { cellWidth: 58, halign: 'center' },
-      3: { cellWidth: 92, halign: 'right' },
+      0: { cellWidth: isWeekly ? 110 : 82 },
+      1: { cellWidth: 82 },
+      2: { cellWidth: 54, halign: 'center' },
+      3: { cellWidth: 90, halign: 'right' },
     },
     body: detailRows.length > 0 ? detailRows : [['-', 'No entries recorded', '-', '-', '']],
   });
@@ -188,34 +208,33 @@ export function buildReportPdfBlob(params: {
   }
 
   const safeName = labor.name.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'Worker';
-  const safeMonth = getMonthName(monthIndex, 'en');
-  const filename = `DSP_Report_${safeName}_${safeMonth}_${year}.pdf`;
+  const filePeriod = isWeekly
+    ? `Week_${weekStart}`
+    : `${getMonthName(monthIndex, 'en')}_${year}`;
+  const filename = `DSP_Report_${safeName}_${filePeriod}.pdf`;
   return { blob: doc.output('blob'), filename };
 }
 
-export async function shareOrDownloadPdf(params: {
-  businessName: string;
-  labor: Labor;
-  year: number;
-  monthIndex: number;
-  summary: MonthlySummary;
-  attendance: AttendanceRecord[];
-  advances: AdvanceRecord[];
-  forceDownload?: boolean;
-}): Promise<'shared' | 'downloaded'> {
+export async function shareOrDownloadPdf(
+  params: ReportPdfParams & { forceDownload?: boolean }
+): Promise<'shared' | 'downloaded'> {
   const { blob, filename } = buildReportPdfBlob(params);
   const file = new File([blob], filename, { type: 'application/pdf' });
+
+  const periodText =
+    params.mode === 'weekly'
+      ? `Weekly Report: ${formatWeekRangeLabel(params.weekStart, 'en', { includeYear: true, padDay: true })}`
+      : `${getMonthName(params.monthIndex, 'en')} ${params.year}`;
 
   if (!params.forceDownload && navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
       await navigator.share({
         title: `${params.businessName} - ${params.labor.name} Report`,
-        text: `Labor report for ${params.labor.name} (${getMonthName(params.monthIndex, 'en')} ${params.year})`,
+        text: `Labor report for ${params.labor.name} (${periodText})`,
         files: [file],
       });
       return 'shared';
     } catch (err) {
-      // If user cancels share sheet, don't force download
       if (err instanceof Error && err.name === 'AbortError') {
         return 'shared';
       }
@@ -236,17 +255,22 @@ export async function shareOrDownloadPdf(params: {
 export function buildWhatsAppReportUrl(params: {
   businessName: string;
   labor: Labor;
+  mode: 'weekly' | 'monthly';
   year: number;
   monthIndex: number;
+  weekStart: string;
   summary: MonthlySummary;
   currency: string;
 }): string {
-  const { businessName, labor, year, monthIndex, summary, currency } = params;
-  const monthLabel = `${getMonthName(monthIndex, 'en')} ${year}`;
+  const { businessName, labor, mode, year, monthIndex, weekStart, summary, currency } = params;
+  const periodLine =
+    mode === 'weekly'
+      ? `Weekly Report: ${formatWeekRangeLabel(weekStart, 'en', { includeYear: true, padDay: true })}`
+      : `Month: ${getMonthName(monthIndex, 'en')} ${year}`;
   const text = [
     `*${businessName} - Labor Report*`,
     `Name: ${labor.name}`,
-    `Month: ${monthLabel}`,
+    periodLine,
     ``,
     `Present: ${formatDayCount(summary.presentDays)}`,
     `Absent: ${summary.absentDays}`,

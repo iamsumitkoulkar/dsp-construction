@@ -11,7 +11,13 @@ import type {
 import { useAuth } from '../../contexts/AuthContext';
 import { useSettings } from '../../contexts/SettingsContext';
 import { manageWorkerAuth, supabase } from '../../lib/supabase';
-import { downloadCsv, getMonthDateRange } from '../../lib/calculations';
+import {
+  computeRangeSummary,
+  downloadCsv,
+  getMonthDateRange,
+  getWeekEndSunday,
+  getWeekStartMonday,
+} from '../../lib/calculations';
 import { formatTemplate } from '../../lib/i18n';
 import { OwnerBottomNav, type OwnerTab } from '../BottomNav';
 import { SignOutConfirmModal, Toast, type ToastMessage } from '../Modal';
@@ -55,6 +61,17 @@ export const OwnerPortal: React.FC = () => {
 
   const [cashbook, setCashbook] = useState<CashbookEntry[]>([]);
   const [cashbookLoading, setCashbookLoading] = useState(false);
+
+  // Weekly Payout Summary (Mon–Sun) state for Owner Home
+  const [summaryWeekStart, setSummaryWeekStart] = useState<string>(() =>
+    getWeekStartMonday(new Date())
+  );
+  const [weeklySummary, setWeeklySummary] = useState({
+    totalEarnings: 0,
+    totalAdvance: 0,
+    netPayable: 0,
+    loading: false,
+  });
 
   // Modals state
   const [laborModalOpen, setLaborModalOpen] = useState(false);
@@ -171,9 +188,69 @@ export const OwnerPortal: React.FC = () => {
     }
   }, [year, monthIndex, showToast]);
 
+  const loadWeeklySummary = useCallback(async () => {
+    if (labors.length === 0) {
+      setWeeklySummary({ totalEarnings: 0, totalAdvance: 0, netPayable: 0, loading: false });
+      return;
+    }
+    setWeeklySummary((prev) => ({ ...prev, loading: true }));
+    try {
+      const end = getWeekEndSunday(summaryWeekStart);
+      const [attRes, advRes] = await Promise.all([
+        supabase
+          .from('attendance')
+          .select('*')
+          .gte('date', summaryWeekStart)
+          .lte('date', end),
+        supabase
+          .from('advances')
+          .select('*')
+          .gte('date', summaryWeekStart)
+          .lte('date', end),
+      ]);
+
+      const attByLabor = new Map<string, AttendanceRecord[]>();
+      for (const r of (attRes.data || []) as AttendanceRecord[]) {
+        const list = attByLabor.get(r.labor_id) || [];
+        list.push(r);
+        attByLabor.set(r.labor_id, list);
+      }
+
+      const advByLabor = new Map<string, AdvanceRecord[]>();
+      for (const a of (advRes.data || []) as AdvanceRecord[]) {
+        const list = advByLabor.get(a.labor_id) || [];
+        list.push(a);
+        advByLabor.set(a.labor_id, list);
+      }
+
+      let totalEarnings = 0;
+      let totalAdvance = 0;
+      let netPayable = 0;
+
+      for (const labor of labors) {
+        const s = computeRangeSummary(
+          labor,
+          attByLabor.get(labor.id) || [],
+          advByLabor.get(labor.id) || []
+        );
+        totalEarnings += s.totalEarnings;
+        totalAdvance += s.totalAdvance;
+        netPayable += s.netPayment;
+      }
+
+      setWeeklySummary({ totalEarnings, totalAdvance, netPayable, loading: false });
+    } catch {
+      setWeeklySummary((prev) => ({ ...prev, loading: false }));
+    }
+  }, [labors, summaryWeekStart]);
+
   useEffect(() => {
     void loadLaborsAndPending();
   }, [loadLaborsAndPending]);
+
+  useEffect(() => {
+    void loadWeeklySummary();
+  }, [loadWeeklySummary]);
 
   useEffect(() => {
     if (activeLaborId) {
@@ -298,6 +375,7 @@ export const OwnerPortal: React.FC = () => {
     await Promise.all([
       activeLaborId === laborId ? loadWorkerMonthData() : Promise.resolve(),
       loadLaborsAndPending(),
+      loadWeeklySummary(),
     ]);
   };
 
@@ -314,6 +392,7 @@ export const OwnerPortal: React.FC = () => {
     await Promise.all([
       activeLaborId === laborId ? loadWorkerMonthData() : Promise.resolve(),
       loadLaborsAndPending(),
+      loadWeeklySummary(),
     ]);
   };
 
@@ -381,7 +460,7 @@ export const OwnerPortal: React.FC = () => {
       return;
     }
     showToast('success', 'Advance saved & synced to Cashbook.');
-    await loadWorkerMonthData();
+    await Promise.all([loadWorkerMonthData(), loadWeeklySummary()]);
     if (activeTab === 'cashbook') await loadCashbook();
   };
 
@@ -392,7 +471,7 @@ export const OwnerPortal: React.FC = () => {
       return;
     }
     showToast('success', 'Advance updated.');
-    await loadWorkerMonthData();
+    await Promise.all([loadWorkerMonthData(), loadWeeklySummary()]);
   };
 
   const handleDeleteAdvance = async (id: string) => {
@@ -402,7 +481,7 @@ export const OwnerPortal: React.FC = () => {
       return;
     }
     showToast('success', 'Advance deleted.');
-    await loadWorkerMonthData();
+    await Promise.all([loadWorkerMonthData(), loadWeeklySummary()]);
   };
 
   // --- CRUD: Cashbook ---
@@ -540,8 +619,7 @@ export const OwnerPortal: React.FC = () => {
             setYear(y);
             setMonthIndex(m);
           }}
-          attendance={workerAttendance}
-          advances={workerAdvances}
+          initialWeekStart={summaryWeekStart}
           onBack={() =>
             setSubView(
               subView.returnTo === 'detail'
@@ -588,6 +666,8 @@ export const OwnerPortal: React.FC = () => {
         <LaborsListScreen
           labors={labors}
           pendingItems={pendingItems}
+          weeklySummary={{ weekStart: summaryWeekStart, ...weeklySummary }}
+          onChangeSummaryWeek={setSummaryWeekStart}
           loading={laborsLoading}
           onSelectLabor={(labor) => setSubView({ kind: 'detail', laborId: labor.id })}
           onOpenReport={(labor) =>

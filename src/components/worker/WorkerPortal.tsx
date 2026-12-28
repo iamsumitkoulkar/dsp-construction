@@ -197,8 +197,6 @@ export const WorkerPortal: React.FC = () => {
             setYear(y);
             setMonthIndex(m);
           }}
-          attendance={attendance}
-          advances={advances}
           onBack={() => setTab('attendance')}
           onToast={showToast}
         />

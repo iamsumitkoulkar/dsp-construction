@@ -12,16 +12,34 @@ import {
   Users,
   LogOut,
   ChevronRight,
+  ChevronLeft,
+  CalendarRange,
 } from 'lucide-react';
 import type { Labor, PendingApprovalItem } from '../../types';
 import { useSettings } from '../../contexts/SettingsContext';
-import { formatCurrency, getAvatarColor, getInitials } from '../../lib/calculations';
+import {
+  addDaysISO,
+  formatCurrency,
+  formatWeekRangeLabel,
+  getAvatarColor,
+  getInitials,
+} from '../../lib/calculations';
 import { formatTemplate } from '../../lib/i18n';
 import { DspLogo } from '../DspLogo';
+
+export interface WeeklyPayoutSummary {
+  weekStart: string;
+  totalEarnings: number;
+  totalAdvance: number;
+  netPayable: number;
+  loading: boolean;
+}
 
 interface LaborsListScreenProps {
   labors: Labor[];
   pendingItems: PendingApprovalItem[];
+  weeklySummary: WeeklyPayoutSummary;
+  onChangeSummaryWeek: (weekStart: string) => void;
   loading: boolean;
   onSelectLabor: (labor: Labor) => void;
   onOpenReport: (labor: Labor) => void;
@@ -36,6 +54,8 @@ interface LaborsListScreenProps {
 export const LaborsListScreen: React.FC<LaborsListScreenProps> = ({
   labors,
   pendingItems,
+  weeklySummary,
+  onChangeSummaryWeek,
   loading,
   onSelectLabor,
   onOpenReport,
@@ -117,6 +137,81 @@ export const LaborsListScreen: React.FC<LaborsListScreenProps> = ({
             </div>
             <ChevronRight className="h-5 w-5 text-amber-700 shrink-0" />
           </button>
+        )}
+
+        {/* Weekly Summary (Sunday Payout Mon–Sun) Card */}
+        {labors.length > 0 && (
+          <section className="rounded-2xl bg-gradient-to-br from-brand to-blue-800 p-4 text-white shadow-md">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/15">
+                  <CalendarRange className="h-4 w-4 text-amber-300" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-xs font-extrabold uppercase tracking-wider text-blue-100 leading-tight">
+                    {t.weeklySummary}
+                  </h2>
+                  <p className="text-[11px] font-medium text-blue-200 leading-tight">
+                    {t.sundayPayout}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 rounded-full bg-white/15 px-1.5 py-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onChangeSummaryWeek(addDaysISO(weeklySummary.weekStart, -7))}
+                  className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-white/20 active:scale-95 transition"
+                  aria-label="Previous Week"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <span className="text-[11px] font-bold px-1 whitespace-nowrap">
+                  {formatWeekRangeLabel(weeklySummary.weekStart, settings.language)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeSummaryWeek(addDaysISO(weeklySummary.weekStart, 7))}
+                  className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-white/20 active:scale-95 transition"
+                  aria-label="Next Week"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-end justify-between gap-3 pt-1">
+              <div>
+                <p className="text-[11px] font-medium text-blue-100">{t.netPayableAll}</p>
+                <p className="text-2xl font-extrabold tracking-tight tabular-nums leading-tight mt-0.5">
+                  {weeklySummary.loading
+                    ? '—'
+                    : formatCurrency(weeklySummary.netPayable, settings.currency)}
+                </p>
+              </div>
+              <span className="rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-blue-50 whitespace-nowrap">
+                {formatTemplate(t.workersCount, { count: labors.length })}
+              </span>
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-2 border-t border-white/15 pt-2.5 text-xs">
+              <div>
+                <p className="text-[10px] font-medium text-blue-200">{t.totalEarnings}</p>
+                <p className="font-bold tabular-nums">
+                  {weeklySummary.loading
+                    ? '—'
+                    : formatCurrency(weeklySummary.totalEarnings, settings.currency)}
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-[10px] font-medium text-blue-200">{t.advancePayments}</p>
+                <p className="font-bold text-amber-200 tabular-nums">
+                  {weeklySummary.loading
+                    ? '—'
+                    : `- ${formatCurrency(weeklySummary.totalAdvance, settings.currency)}`}
+                </p>
+              </div>
+            </div>
+          </section>
         )}
 
         {/* Search Bar */}
