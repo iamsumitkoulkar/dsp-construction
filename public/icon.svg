@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#1E3A8A" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#FBBF24" />
+    </linearGradient>
+  </defs>
+  <!-- Rounded square royal blue app badge -->
+  <rect width="512" height="512" rx="108" fill="url(#bg)" />
+  <!-- Subtle architectural grid frame -->
+  <rect x="40" y="40" width="432" height="432" rx="76" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="6" />
+  <!-- Bold construction roof / chevron accent -->
+  <path d="M126 174 L256 106 L386 174" fill="none" stroke="url(#accent)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- Bold DSP wordmark -->
+  <text x="256" y="318" text-anchor="middle" font-family="Inter, system-ui, Arial, sans-serif" font-weight="900" font-size="162" letter-spacing="-4" fill="#FFFFFF">DSP</text>
+  <!-- Construction base bar -->
+  <rect x="116" y="352" width="280" height="18" rx="9" fill="url(#accent)" />
+  <!-- Subtitle -->
+  <text x="256" y="408" text-anchor="middle" font-family="Inter, system-ui, Arial, sans-serif" font-weight="700" font-size="30" letter-spacing="8" fill="#DBEAFE">CONSTRUCTION</text>
+</svg>
