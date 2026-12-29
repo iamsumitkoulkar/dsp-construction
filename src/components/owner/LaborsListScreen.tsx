@@ -40,6 +40,7 @@ interface LaborsListScreenProps {
   pendingItems: PendingApprovalItem[];
   weeklySummary: WeeklyPayoutSummary;
   onChangeSummaryWeek: (weekStart: string) => void;
+  onOpenBreakdown: () => void;
   loading: boolean;
   onSelectLabor: (labor: Labor) => void;
   onOpenReport: (labor: Labor) => void;
@@ -56,6 +57,7 @@ export const LaborsListScreen: React.FC<LaborsListScreenProps> = ({
   pendingItems,
   weeklySummary,
   onChangeSummaryWeek,
+  onOpenBreakdown,
   loading,
   onSelectLabor,
   onOpenReport,
@@ -139,9 +141,20 @@ export const LaborsListScreen: React.FC<LaborsListScreenProps> = ({
           </button>
         )}
 
-        {/* Weekly Summary (Sunday Payout Mon–Sun) Card */}
+        {/* Weekly Summary (Sunday Payout Mon–Sun) Card — Clickable for Breakdown */}
         {labors.length > 0 && (
-          <section className="rounded-2xl bg-gradient-to-br from-brand to-blue-800 p-4 text-white shadow-md">
+          <section
+            role="button"
+            tabIndex={0}
+            onClick={onOpenBreakdown}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onOpenBreakdown();
+              }
+            }}
+            className="w-full cursor-pointer rounded-2xl bg-gradient-to-br from-brand to-blue-800 p-4 text-left text-white shadow-md hover:from-blue-600 hover:to-blue-900 active:scale-[0.99] transition"
+          >
             <div className="flex items-center justify-between gap-2 mb-2.5">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/15">
@@ -156,10 +169,16 @@ export const LaborsListScreen: React.FC<LaborsListScreenProps> = ({
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-1 rounded-full bg-white/15 px-1.5 py-1 shrink-0">
+              <div
+                className="flex items-center gap-1 rounded-full bg-white/15 px-1.5 py-1 shrink-0"
+                onClick={(e) => e.stopPropagation()}
+              >
                 <button
                   type="button"
-                  onClick={() => onChangeSummaryWeek(addDaysISO(weeklySummary.weekStart, -7))}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onChangeSummaryWeek(addDaysISO(weeklySummary.weekStart, -7));
+                  }}
                   className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-white/20 active:scale-95 transition"
                   aria-label="Previous Week"
                 >
@@ -170,7 +189,10 @@ export const LaborsListScreen: React.FC<LaborsListScreenProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => onChangeSummaryWeek(addDaysISO(weeklySummary.weekStart, 7))}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onChangeSummaryWeek(addDaysISO(weeklySummary.weekStart, 7));
+                  }}
                   className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-white/20 active:scale-95 transition"
                   aria-label="Next Week"
                 >
@@ -210,6 +232,13 @@ export const LaborsListScreen: React.FC<LaborsListScreenProps> = ({
                     : `- ${formatCurrency(weeklySummary.totalAdvance, settings.currency)}`}
                 </p>
               </div>
+            </div>
+
+            <div className="mt-2.5 flex justify-end">
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-blue-50 hover:bg-white/25 transition">
+                <span>{t.viewBreakdown}</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </span>
             </div>
           </section>
         )}

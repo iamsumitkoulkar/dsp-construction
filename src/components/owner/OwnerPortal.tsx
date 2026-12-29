@@ -30,6 +30,11 @@ import { PendingApprovalsModal } from './PendingApprovalsModal';
 import { CashbookScreen } from './CashbookScreen';
 import { SettingsScreen } from './SettingsScreen';
 import { ReportScreen } from '../ReportScreen';
+import { TotalLaborScreen } from './TotalLaborScreen';
+import {
+  WeeklyBreakdownModal,
+  type WorkerWeeklyBreakdownItem,
+} from './WeeklyBreakdownModal';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -66,12 +71,20 @@ export const OwnerPortal: React.FC = () => {
   const [summaryWeekStart, setSummaryWeekStart] = useState<string>(() =>
     getWeekStartMonday(new Date())
   );
-  const [weeklySummary, setWeeklySummary] = useState({
+  const [weeklySummary, setWeeklySummary] = useState<{
+    totalEarnings: number;
+    totalAdvance: number;
+    netPayable: number;
+    items: WorkerWeeklyBreakdownItem[];
+    loading: boolean;
+  }>({
     totalEarnings: 0,
     totalAdvance: 0,
     netPayable: 0,
+    items: [],
     loading: false,
   });
+  const [breakdownOpen, setBreakdownOpen] = useState(false);
 
   // Modals state
   const [laborModalOpen, setLaborModalOpen] = useState(false);
@@ -190,7 +203,7 @@ export const OwnerPortal: React.FC = () => {
 
   const loadWeeklySummary = useCallback(async () => {
     if (labors.length === 0) {
-      setWeeklySummary({ totalEarnings: 0, totalAdvance: 0, netPayable: 0, loading: false });
+      setWeeklySummary({ totalEarnings: 0, totalAdvance: 0, netPayable: 0, items: [], loading: false });
       return;
     }
     setWeeklySummary((prev) => ({ ...prev, loading: true }));
@@ -226,6 +239,7 @@ export const OwnerPortal: React.FC = () => {
       let totalEarnings = 0;
       let totalAdvance = 0;
       let netPayable = 0;
+      const items: WorkerWeeklyBreakdownItem[] = [];
 
       for (const labor of labors) {
         const s = computeRangeSummary(
@@ -236,9 +250,10 @@ export const OwnerPortal: React.FC = () => {
         totalEarnings += s.totalEarnings;
         totalAdvance += s.totalAdvance;
         netPayable += s.netPayment;
+        items.push({ labor, summary: s });
       }
 
-      setWeeklySummary({ totalEarnings, totalAdvance, netPayable, loading: false });
+      setWeeklySummary({ totalEarnings, totalAdvance, netPayable, items, loading: false });
     } catch {
       setWeeklySummary((prev) => ({ ...prev, loading: false }));
     }
@@ -666,8 +681,15 @@ export const OwnerPortal: React.FC = () => {
         <LaborsListScreen
           labors={labors}
           pendingItems={pendingItems}
-          weeklySummary={{ weekStart: summaryWeekStart, ...weeklySummary }}
+          weeklySummary={{
+            weekStart: summaryWeekStart,
+            totalEarnings: weeklySummary.totalEarnings,
+            totalAdvance: weeklySummary.totalAdvance,
+            netPayable: weeklySummary.netPayable,
+            loading: weeklySummary.loading,
+          }}
           onChangeSummaryWeek={setSummaryWeekStart}
+          onOpenBreakdown={() => setBreakdownOpen(true)}
           loading={laborsLoading}
           onSelectLabor={(labor) => setSubView({ kind: 'detail', laborId: labor.id })}
           onOpenReport={(labor) =>
@@ -699,6 +721,15 @@ export const OwnerPortal: React.FC = () => {
           onAddEntry={handleAddCashEntry}
           onUpdateEntry={handleUpdateCashEntry}
           onDeleteEntry={handleDeleteCashEntry}
+        />
+      ) : activeTab === 'totalLabor' ? (
+        <TotalLaborScreen
+          labors={labors}
+          onSelectLabor={(labor) => {
+            setActiveTab('labors');
+            setSubView({ kind: 'detail', laborId: labor.id });
+          }}
+          onToast={showToast}
         />
       ) : (
         <SettingsScreen
@@ -795,6 +826,21 @@ export const OwnerPortal: React.FC = () => {
           onDelete={handleDeleteAdvance}
         />
       )}
+
+      <WeeklyBreakdownModal
+        open={breakdownOpen}
+        onClose={() => setBreakdownOpen(false)}
+        weekStart={summaryWeekStart}
+        items={weeklySummary.items}
+        totalEarnings={weeklySummary.totalEarnings}
+        totalAdvance={weeklySummary.totalAdvance}
+        grandTotalNetPayable={weeklySummary.netPayable}
+        onSelectWorker={(labor) => {
+          setActiveTab('labors');
+          setSubView({ kind: 'report', laborId: labor.id, returnTo: 'list' });
+        }}
+        onToast={showToast}
+      />
 
       <SignOutConfirmModal
         open={signOutOpen}
