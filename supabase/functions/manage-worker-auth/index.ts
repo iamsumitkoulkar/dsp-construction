@@ -20,7 +20,14 @@ function normalizePhone(raw: string): string {
 }
 
 function pinToPassword(pin: string): string {
-  return `dsp-pin-${pin}`;
+  return `${pin.trim()}00`;
+}
+
+function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
 }
 
 Deno.serve(async (req) => {
@@ -31,15 +38,19 @@ Deno.serve(async (req) => {
   try {
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) {
-      return new Response(JSON.stringify({ error: 'Missing Authorization header' }), {
-        status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      return jsonResponse({ ok: false, error: 'Missing Authorization header' }, 401);
     }
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
     const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
     const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+
+    if (!supabaseUrl || !anonKey || !serviceRoleKey) {
+      return jsonResponse(
+        { ok: false, error: 'Edge Function is missing Supabase environment secrets' },
+        500
+      );
+    }
 
     const callerClient = createClient(supabaseUrl, anonKey, {
       global: { headers: { Authorization: authHeader } },
@@ -47,26 +58,27 @@ Deno.serve(async (req) => {
 
     const { data: userData, error: userErr } = await callerClient.auth.getUser();
     if (userErr || !userData?.user) {
-      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-        status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      return jsonResponse(
+        { ok: false, error: userErr?.message ?? 'Unauthorized caller session' },
+        401
+      );
     }
 
     const adminClient = createClient(supabaseUrl, serviceRoleKey);
 
     // Verify caller has owner role
-    const { data: profile } = await adminClient
+    const { data: profile, error: profileErr } = await adminClient
       .from('profiles')
       .select('role')
       .eq('id', userData.user.id)
       .single();
 
+    if (profileErr) {
+      return jsonResponse({ ok: false, error: `Profile check failed: ${profileErr.message}` }, 403);
+    }
+
     if (!profile || profile.role !== 'owner') {
-      return new Response(JSON.stringify({ error: 'Only owners can manage worker logins' }), {
-        status: 403,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      return jsonResponse({ ok: false, error: 'Only owners can manage worker logins' }, 403);
     }
 
     const body = await req.json();
@@ -76,9 +88,9 @@ Deno.serve(async (req) => {
     const name: string = body.name ?? '';
 
     if (!laborId || phone.length !== 10 || !/^\d{4}$/.test(pin)) {
-      return new Response(
-        JSON.stringify({ error: 'Valid labor_id, 10-digit phone, and 4-digit PIN are required' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      return jsonResponse(
+        { ok: false, error: 'Valid labor_id, 10-digit phone, and 4-digit PIN are required' },
+        400
       );
     }
 
@@ -86,18 +98,27 @@ Deno.serve(async (req) => {
     const password = pinToPassword(pin);
 
     // Check if an auth user already exists for this labor_id via profiles
-    const { data: existingProfile } = await adminClient
+    const { data: existingProfile, error: existingErr } = await adminClient
       .from('profiles')
       .select('id')
       .eq('labor_id', laborId)
       .eq('role', 'worker')
       .maybeSingle();
 
+    if (existingErr) {
+      return jsonResponse({ ok: false, error: existingErr.message }, 400);
+    }
+
     let targetUserId: string | null = existingProfile?.id ?? null;
 
     if (!targetUserId) {
       // Check if an auth user already exists with this synthetic email
-      const { data: listData } = await adminClient.auth.admin.listUsers({ perPage: 1000 });
+      const { data: listData, error: listErr } = await adminClient.auth.admin.listUsers({
+        perPage: 1000,
+      });
+      if (listErr) {
+        return jsonResponse({ ok: false, error: listErr.message }, 400);
+      }
       const found = listData?.users?.find((u) => u.email?.toLowerCase() === email.toLowerCase());
       targetUserId = found?.id ?? null;
     }
@@ -110,19 +131,17 @@ Deno.serve(async (req) => {
         user_metadata: { role: 'worker', labor_id: laborId, name },
       });
       if (updateErr) {
-        return new Response(JSON.stringify({ error: updateErr.message }), {
-          status: 400,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
+        return jsonResponse({ ok: false, error: updateErr.message }, 400);
       }
-      await adminClient.from('profiles').upsert({
+      const { error: upsertErr } = await adminClient.from('profiles').upsert({
         id: targetUserId,
         role: 'worker',
         labor_id: laborId,
       });
-      return new Response(JSON.stringify({ ok: true, mode: 'updated', user_id: targetUserId }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      if (upsertErr) {
+        return jsonResponse({ ok: false, error: upsertErr.message }, 400);
+      }
+      return jsonResponse({ ok: true, mode: 'updated', user_id: targetUserId });
     }
 
     const { data: created, error: createErr } = await adminClient.auth.admin.createUser({
@@ -133,25 +152,27 @@ Deno.serve(async (req) => {
     });
 
     if (createErr || !created.user) {
-      return new Response(JSON.stringify({ error: createErr?.message ?? 'Failed to create worker login' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      return jsonResponse(
+        { ok: false, error: createErr?.message ?? 'Failed to create worker login' },
+        400
+      );
     }
 
-    await adminClient.from('profiles').upsert({
+    const { error: insertProfileErr } = await adminClient.from('profiles').upsert({
       id: created.user.id,
       role: 'worker',
       labor_id: laborId,
     });
 
-    return new Response(JSON.stringify({ ok: true, mode: 'created', user_id: created.user.id }), {
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    if (insertProfileErr) {
+      return jsonResponse({ ok: false, error: insertProfileErr.message }, 400);
+    }
+
+    return jsonResponse({ ok: true, mode: 'created', user_id: created.user.id });
   } catch (err) {
-    return new Response(JSON.stringify({ error: err instanceof Error ? err.message : 'Internal error' }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    return jsonResponse(
+      { ok: false, error: err instanceof Error ? err.message : 'Internal server error' },
+      500
+    );
   }
 });

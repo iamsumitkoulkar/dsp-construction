@@ -37,7 +37,7 @@ supabase login
 supabase link --project-ref YOUR_PROJECT_ID
 supabase functions deploy manage-worker-auth
 ```
-*(4-digit worker PINs are deterministically transformed to `dsp-pin-<PIN>` in both the Edge Function and client auth helper to satisfy Supabase's default 6-character minimum password policy.)*
+*(4-digit worker PINs silently have `00` appended—e.g. `7498` → `749800`—in both the Edge Function and client auth helper to satisfy Supabase's 6-character minimum password policy while keeping the UI strictly 4 digits.)*
 
 ### 3. Configure Environment Variables
 Copy `.env.example` to `.env`:

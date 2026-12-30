@@ -46,12 +46,12 @@ export function phoneToSyntheticEmail(phone: string): string {
 }
 
 /**
- * Supabase Auth requires passwords of at least 6 characters by default.
- * Deterministically maps a 4-digit worker PIN to a valid password string
- * for both worker creation and worker login.
+ * Supabase Auth enforces a minimum password length of 6 characters.
+ * Keep the UI strictly as a 4-digit PIN and silently append "00"
+ * (e.g. "7498" -> "749800") before sending to Supabase Auth.
  */
 export function pinToAuthPassword(pin: string): string {
-  return `dsp-pin-${pin.trim()}`;
+  return `${pin.trim()}00`;
 }
 
 export function isValidPin(pin: string): boolean {
@@ -99,9 +99,35 @@ export async function manageWorkerAuth(params: {
     if (!error && data?.ok) {
       return { ok: true, mode: data.mode };
     }
-    // If Edge Function explicitly returned a 400/403 business error, surface it
-    if (error && error.message && !error.message.includes('Failed to send a request') && !error.message.includes('404')) {
-      return { ok: false, error: error.message };
+    if (!error && data?.error) {
+      return { ok: false, error: String(data.error) };
+    }
+    // Extract actual JSON error message returned by the Edge Function instead of generic non-2xx text
+    if (error) {
+      let realMessage = error.message || '';
+      const ctx = (error as { context?: Response }).context;
+      if (ctx && typeof ctx.json === 'function') {
+        try {
+          const payload = await ctx.clone().json();
+          if (payload?.error) {
+            realMessage = String(payload.error);
+          }
+        } catch {
+          try {
+            const text = await ctx.text();
+            if (text) realMessage = text;
+          } catch {
+            // keep error.message fallback
+          }
+        }
+      }
+      const isNotDeployed =
+        realMessage.includes('Failed to send a request') ||
+        realMessage.includes('404') ||
+        realMessage.toLowerCase().includes('not found');
+      if (realMessage && !isNotDeployed) {
+        return { ok: false, error: realMessage };
+      }
     }
   } catch {
     // Fall through to ephemeral signUp fallback when Edge Function is not deployed
